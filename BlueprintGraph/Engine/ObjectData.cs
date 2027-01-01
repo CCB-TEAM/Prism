@@ -37,12 +37,19 @@ public class ObjectData
         if (obj is UClass c)
         {
             Interfaces = c.Interfaces?.Select(o => new ObjectData(o.Class.Load()!)).ToArray();
-            Properties = c.ChildProperties?.Select(o => new PropertyData(new PropertyContainer((o as FProperty)!), obj)).ToDictionary(o => o.Name, o => o, StringComparer.OrdinalIgnoreCase) ?? [];
+            // Cooked 蓝图里同名属性/函数会重复出现（例如控件变量 avatarImage 与同名 UWidget 子对象），
+            // ToDictionary 会直接抛 "An item with the same key has already been added" 让整张图反编译失败；
+            // 这里保留第一次出现的那一条，保证反编译能继续。
+            Properties = c.ChildProperties
+                ?.Select(o => new PropertyData(new PropertyContainer((o as FProperty)!), obj))
+                .GroupBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase) ?? [];
             functions = c.FuncMap?.Select(o =>
             {
                 var func = o.Value.Load() as UFunction;
                 return new FunctionData(func.Name, func.FunctionFlags) { Outer = this };
-            }).ToDictionary(o => o.Name, o => o, StringComparer.OrdinalIgnoreCase);
+            }).GroupBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+              .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         }
     }
 
