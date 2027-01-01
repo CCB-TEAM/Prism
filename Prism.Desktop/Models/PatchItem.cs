@@ -158,15 +158,18 @@ public sealed partial class PatchItem : ObservableObject
     /// <summary>UFontFace 资产：替换内嵌的 TTF/OTF 字体文件。</summary>
     public bool IsFont => Kind == "font";
 
+    /// <summary>包内独立的字体数据文件（.ufont 等）：重新包装新字体后写回。</summary>
+    public bool IsFontFile => Kind == "fontfile";
+
     /// <summary>不是图片也不是本地化 —— 详情面板走"媒体"那一套。</summary>
-    public bool IsMediaLike => IsAudio || IsMedia || IsFont;
+    public bool IsMediaLike => IsAudio || IsMedia || IsFont || IsFontFile;
 
     /// <summary>详情面板里那个主按钮的文案，按类型换。</summary>
     public string PickActionText => Kind switch
     {
         "audio" => "选择音频并编码",
         "media" => "选择替换文件",
-        "font" => "选择替换字体",
+        "font" or "fontfile" => "选择替换字体",
         "locres" => "导出 JSON",
         _ => "选择替换图片",
     };

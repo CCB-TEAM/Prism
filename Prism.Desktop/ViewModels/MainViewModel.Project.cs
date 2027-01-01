@@ -689,6 +689,10 @@ public partial class MainViewModel
                     {
                         await ApplyFontReplacementAsync(patch, source);
                     }
+                    else if (patch.IsFontFile)
+                    {
+                        await ApplyFontFileReplacementAsync(patch, source);
+                    }
                     else if (patch.IsMedia)
                     {
                         await ApplyMediaReplacementAsync(patch, source);

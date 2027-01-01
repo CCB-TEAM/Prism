@@ -225,7 +225,8 @@ public static class PrismDocs
                 new DocBullets(
                 [
                     "在浏览页选中 UFontFace 资产（预览会显示字族、字重与字形数），加入替换。",
-                    "点击「选择替换字体」，给一个新的 .ttf / .otf / .ttc 文件。",
+                    "点击「选择替换字体」，给一个新的 .ttf / .otf / .ttc / .ufont 文件。",
+                    "字体数据被外置成同名 .ufont 的资产（例如 KARDS）：选 FontFace 或 UFont 会自动找到对应的 .ufont，替换时重新包装；也可以直接选那个 .ufont。",
                     "包里的 .ttf / .otf 裸文件直接按原始文件替换：选中后加入替换，再选新文件即可。",
                     "字符覆盖范围由新字体决定；缺字会显示成方框，换之前先确认新字体包含界面用到的文字。",
                 ]),

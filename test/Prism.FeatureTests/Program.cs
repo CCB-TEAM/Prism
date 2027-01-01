@@ -2582,36 +2582,10 @@ try
         File.WriteAllBytes(newFontPath, newFontBytes);
 
         // 用 M_Card 当模板改造成一个 UFontFace：类名、导出名与尾部数据都换成字体资产的样子。
-        var fontMappings = new UAssetAPI.Unversioned.Usmap(fontUsmap!);
-        var fontAsset = new UAssetAPI.UAsset(fontTemplateAsset, EngineVersion.VER_UE5_6, fontMappings);
-        UAssetAPI.ExportTypes.NormalExport fontExport = fontAsset.Exports
-            .OfType<UAssetAPI.ExportTypes.NormalExport>()
-            .First();
-        if (fontExport.ClassIndex.Index < 0)
-        {
-            UAssetAPI.Import classImport = fontAsset.Imports[-fontExport.ClassIndex.Index - 1];
-            classImport.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "FontFace");
-        }
-        foreach (UAssetAPI.Import import in fontAsset.Imports)
-        {
-            if (import.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal))
-                import.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "Default__FontFace");
-        }
-        fontExport.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "F_TestFontFace");
-        fontExport.Data.Clear();
-        // UAssetAPI 对空的无版本化属性不写头部，这里改写成普通带标签属性 + None 结束符，
-        // 让 CUE4Parse 能按正常路径读到尾部字体数据（真实字体资产两种写法都有）。
-        fontAsset.PackageFlags &= ~UAssetAPI.UnrealTypes.EPackageFlags.PKG_UnversionedProperties;
-        fontAsset.AddNameReference(new UAssetAPI.UnrealTypes.FString("None"));
-        bool hasCookedBool = fontAsset.ObjectVersionUE5 >= UAssetAPI.UnrealTypes.ObjectVersionUE5.INITIAL_VERSION;
-        bool hasGeometryFlag = (int) fontAsset.GetCustomVersion<UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion>() >=
-                               (int) UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion.AddedPreprocessedFontGeometry;
-        fontExport.Extras = FontFacePatcher.BuildExtras(hasCookedBool, true, realFontBytes, hasGeometryFlag);
-
         string fontSrcDir = Path.Combine(root, "font-src");
         Directory.CreateDirectory(fontSrcDir);
-        string fontSrcStem = Path.Combine(fontSrcDir, "F_TestFontFace");
-        fontAsset.Write(fontSrcStem + ".uasset");
+        string fontSrcStem = BuildSyntheticFontFaceAsset(
+            fontTemplateAsset, Path.Combine(fontSrcDir, "F_TestFontFace"), fontUsmap!, "F_TestFontFace", realFontBytes);
 
         FontFaceInfo beforeFont = FontFacePatcher.Inspect(fontSrcStem + ".uasset", fontUsmap);
         Check(beforeFont.CanReplace, $"FontFace 可以替换（{beforeFont.Problem ?? "无阻碍"}）");
@@ -2628,14 +2602,38 @@ try
         Check(afterFont.CanReplace && afterFont.EmbeddedBytes == newFontBytes.Length,
             $"替换后的资产仍能按同一套布局解析（{afterFont.EmbeddedBytes} 字节）");
 
+        // .ufont 外置字体（KARDS 这类 cook 布局）：[int32 长度][TTF/OTF][4 字节 0]
+        byte[] wrappedFont = UfontFile.Wrap(realFontBytes, includeGeometryCount: true);
+        Check(UfontFile.LooksLikeUfont(wrappedFont), ".ufont 容器能被识别");
+        Check(UfontFile.TryInspect(wrappedFont, out UfontContents? ufontContents, out FontFileInfo? ufontInfo, out string? ufontError) &&
+              ufontContents?.HasGeometryCount == true && ufontInfo?.GlyphCount > 0,
+            $"从 .ufont 里读出字体信息（{ufontInfo?.DisplayName ?? ufontError}）");
+        Check(UfontFile.Replace(ufontContents!, newFontBytes).Length == 4 + newFontBytes.Length + 4,
+            ".ufont 替换保留长度前缀与尾部字形缓存位");
+
+        // 空壳 FontFace（没有内嵌字体数据）+ 同名 .ufont
+        string sidecarSrcStem = BuildSyntheticFontFaceAsset(
+            fontTemplateAsset, Path.Combine(fontSrcDir, "F_SidecarFontFace"), fontUsmap!, "F_SidecarFontFace", inlineFont: null);
+        string sidecarUfontPath = sidecarSrcStem + ".ufont";
+        File.WriteAllBytes(sidecarUfontPath, wrappedFont);
+        string rawUfontSrcPath = Path.Combine(fontSrcDir, "RawFont.ufont");
+        File.WriteAllBytes(rawUfontSrcPath, wrappedFont);
+
         const string fontAssetPath = "Kards/Content/Fonts/F_TestFontFace.uasset";
+        const string sidecarAssetPath = "Kards/Content/Fonts/F_SidecarFontFace.uasset";
+        const string sidecarUfontPakPath = "Kards/Content/Fonts/F_SidecarFontFace.ufont";
         const string rawFontPakPath = "Kards/Content/Fonts/RawFont.ttf";
+        const string rawUfontPakPath = "Kards/Content/Fonts/RawFont.ufont";
         string fontPak = Path.Combine(root, "font.pak");
         ModifiedPakPackService.Pack(new ModifiedPakRequest(
         [
             new ModifiedPakFile(fontSrcStem + ".uasset", fontAssetPath),
             new ModifiedPakFile(fontSrcStem + ".uexp", "Kards/Content/Fonts/F_TestFontFace.uexp"),
+            new ModifiedPakFile(sidecarSrcStem + ".uasset", sidecarAssetPath),
+            new ModifiedPakFile(sidecarSrcStem + ".uexp", "Kards/Content/Fonts/F_SidecarFontFace.uexp"),
+            new ModifiedPakFile(sidecarUfontPath, sidecarUfontPakPath),
             new ModifiedPakFile(realFontPath, rawFontPakPath),
+            new ModifiedPakFile(rawUfontSrcPath, rawUfontPakPath),
         ], fontPak));
 
         using (var fontSession = new PakArchiveSession())
@@ -2650,6 +2648,24 @@ try
 
             AssetPreviewDto rawPreview = fontSession.ReadPreviewAsync(rawFontPakPath).GetAwaiter().GetResult();
             Check(rawPreview.Kind == "font", $"裸 .ttf 预览 Kind 是 font（{rawPreview.Kind}）");
+
+            AssetPreviewDto sidecarPreview = fontSession.ReadPreviewAsync(sidecarAssetPath).GetAwaiter().GetResult();
+            Check(sidecarPreview.Kind == "font" && sidecarPreview.Text is null,
+                $"空壳 FontFace 会读同名 .ufont（{sidecarPreview.Kind} / {sidecarPreview.Text ?? "无错误"}）");
+            Check(sidecarPreview.Details.Any(detail => detail.Label == "Data" && detail.Value.StartsWith("UFONT", StringComparison.Ordinal)),
+                "预览标明字体数据来自 UFONT");
+            Check(sidecarPreview.Details.Any(detail => detail.Label == "Font" && detail.Value.Contains("Burbank", StringComparison.OrdinalIgnoreCase)),
+                "空壳 FontFace 预览显示 .ufont 里的字体家族");
+
+            AssetPreviewDto ufontPreview = fontSession.ReadPreviewAsync(rawUfontPakPath).GetAwaiter().GetResult();
+            Check(ufontPreview.Kind == "font", $"裸 .ufont 预览 Kind 是 font（{ufontPreview.Kind}）");
+            Check(ufontPreview.Details.Any(detail => detail.Label == "Container" && detail.Value.Contains("UFONT", StringComparison.Ordinal)),
+                "裸 .ufont 预览标出容器类型");
+
+            Check(fontSession.ResolveFontFaceDataFileAsync(sidecarAssetPath).GetAwaiter().GetResult() == sidecarUfontPakPath,
+                "空壳 FontFace 能定位到同名 .ufont");
+            Check(fontSession.ResolveFontFaceDataFileAsync(fontAssetPath).GetAwaiter().GetResult() is null,
+                "内嵌字体的 FontFace 不会被错误地改去替换 .ufont");
         }
 
         // 替换后的资产重新打成 Pak，用 CUE4Parse 再读一遍：尾部数据的长度变化不能破坏包读取。
@@ -2709,6 +2725,45 @@ try
             RunVmCommand(fontVm, fontVm.PickReplacementCommand);
             Check(rawPatch?.IsReplaced == true && rawPatch.PatchedFiles.Count == 1,
                 $"裸 .ttf 替换完成（{rawPatch?.Error ?? "无错误"}）");
+
+            // 空壳 FontFace：加入替换要自动定位到同名 .ufont，并按容器格式重新包装新字体。
+            Prism.Desktop.Models.EntryItem? sidecarEntry = fontVm.Entries
+                .FirstOrDefault(entry => !entry.IsDirectory && entry.Name.Equals("F_SidecarFontFace.uasset", StringComparison.OrdinalIgnoreCase));
+            Check(sidecarEntry is not null, "空壳 FontFace 出现在列表里");
+            fontVm.SelectedItem = sidecarEntry;
+            RunVmCommand(fontVm, fontVm.AddSelectedToPatchCommand);
+            Prism.Desktop.Models.PatchItem? sidecarPatch = fontVm.PatchItems.LastOrDefault();
+            Check(sidecarPatch is not null && sidecarPatch.IsFontFile,
+                $"空壳 FontFace「加入替换」后走 .ufont 字体文件（kind={sidecarPatch?.Kind}）");
+            Check(sidecarPatch?.SourcePath.EndsWith("F_SidecarFontFace.ufont", StringComparison.OrdinalIgnoreCase) == true,
+                $"替换目标自动指向同名 .ufont（{sidecarPatch?.SourcePath}）");
+            fontVm.FilePickerOverride = (_, _) => Task.FromResult<string?>(newFontPath);
+            RunVmCommand(fontVm, fontVm.PickReplacementCommand);
+            Check(sidecarPatch?.IsReplaced == true && sidecarPatch.PatchedFiles.Count == 1,
+                $"空壳 FontFace 字体替换完成（{sidecarPatch?.Error ?? "无错误"}）");
+            if (sidecarPatch is not null && sidecarPatch.PatchedFiles.Values.FirstOrDefault() is { } sidecarOut)
+            {
+                byte[] sidecarReplaced = File.ReadAllBytes(sidecarOut);
+                Check(UfontFile.TryParse(sidecarReplaced, out UfontContents sidecarContents, out _) &&
+                      sidecarContents.FontData.SequenceEqual(newFontBytes) &&
+                      sidecarContents.HasGeometryCount &&
+                      sidecarReplaced.Length == 4 + newFontBytes.Length + 4,
+                    "写回的 .ufont 保留长度前缀与尾部 4 字节");
+            }
+
+            // 直接选 .ufont：同样走字体容器替换，而不是把裸 TTF 原样塞进去。
+            Prism.Desktop.Models.EntryItem? ufontEntry = fontVm.Entries
+                .FirstOrDefault(entry => !entry.IsDirectory && entry.Name.Equals("RawFont.ufont", StringComparison.OrdinalIgnoreCase));
+            Check(ufontEntry is not null, "裸 .ufont 出现在列表里");
+            fontVm.SelectedItem = ufontEntry;
+            RunVmCommand(fontVm, fontVm.AddSelectedToPatchCommand);
+            Prism.Desktop.Models.PatchItem? ufontPatch = fontVm.PatchItems.LastOrDefault();
+            Check(ufontPatch is not null && ufontPatch.IsFontFile,
+                $"裸 .ufont「加入替换」后走字体文件替换（kind={ufontPatch?.Kind}）");
+            fontVm.FilePickerOverride = (_, _) => Task.FromResult<string?>(newFontPath);
+            RunVmCommand(fontVm, fontVm.PickReplacementCommand);
+            Check(ufontPatch?.IsReplaced == true && ufontPatch.PatchedFiles.Count == 1,
+                $"裸 .ufont 替换完成（{ufontPatch?.Error ?? "无错误"}）");
         }
         catch (Exception ex)
         {
@@ -2739,6 +2794,55 @@ Console.WriteLine($"通过 {passed} 项，失败 {failures} 项 " + (failures ==
 return failures == 0 ? 0 : 1;
 
 // ── 辅助 ──
+
+// 把一个普通 UE5 资产改造成测试用的 UFontFace：inlineFont=null 表示字体数据外置在同名 .ufont 里。
+static string BuildSyntheticFontFaceAsset(
+    string templateAsset,
+    string outputStem,
+    string usmapPath,
+    string exportName,
+    byte[]? inlineFont)
+{
+    var mappings = new UAssetAPI.Unversioned.Usmap(usmapPath);
+    var asset = new UAssetAPI.UAsset(templateAsset, EngineVersion.VER_UE5_6, mappings);
+    var export = asset.Exports.OfType<UAssetAPI.ExportTypes.NormalExport>().First();
+    if (export.ClassIndex.Index < 0)
+    {
+        var classImport = asset.Imports[-export.ClassIndex.Index - 1];
+        classImport.ObjectName = new UAssetAPI.UnrealTypes.FName(asset, "FontFace");
+    }
+
+    foreach (var import in asset.Imports)
+    {
+        if (import.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal))
+            import.ObjectName = new UAssetAPI.UnrealTypes.FName(asset, "Default__FontFace");
+    }
+
+    export.ObjectName = new UAssetAPI.UnrealTypes.FName(asset, exportName);
+    export.Data.Clear();
+    // UAssetAPI 对空的无版本化属性不写头部，这里改写成普通带标签属性 + None 结束符。
+    asset.PackageFlags &= ~UAssetAPI.UnrealTypes.EPackageFlags.PKG_UnversionedProperties;
+    asset.AddNameReference(new UAssetAPI.UnrealTypes.FString("None"));
+    bool hasCookedBool = asset.ObjectVersionUE5 >= UAssetAPI.UnrealTypes.ObjectVersionUE5.INITIAL_VERSION;
+    if (inlineFont is not null)
+    {
+        bool hasGeometryFlag = (int) asset.GetCustomVersion<UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion>() >=
+                               (int) UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion.AddedPreprocessedFontGeometry;
+        export.Extras = FontFacePatcher.BuildExtras(hasCookedBool, true, inlineFont, hasGeometryFlag);
+    }
+    else
+    {
+        var extras = new List<byte>();
+        if (hasCookedBool)
+            extras.AddRange(BitConverter.GetBytes(1));
+        extras.AddRange(BitConverter.GetBytes(0));
+        export.Extras = extras.ToArray();
+    }
+
+    Directory.CreateDirectory(Path.GetDirectoryName(outputStem)!);
+    asset.Write(outputStem + ".uasset");
+    return outputStem;
+}
 
 // 控件预览测试用的最小 DTO 构造器：只写需要的属性，其余留给"缺属性用默认值"。
 static WidgetPropertyDto Num(string name, double value) => new(name, "FloatProperty", new WidgetNumber(value));

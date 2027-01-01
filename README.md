@@ -45,6 +45,9 @@ Browse pak contents, preview textures / audio / 3D meshes / localization, export
 **Font replacement**
 - Pick a `UFontFace` asset (with embedded TTF/OTF), supply a new `.ttf` / `.otf` / `.ttc`, and it rewrites
   the embedded font data to build a patch pak.
+- External font payloads are supported too: when `FFontFaceData` is cooked out into a sibling
+  `.ufont` (as in KARDS), selecting the FontFace or UFont resolves to that `.ufont` automatically,
+  or you can pick the `.ufont` directly; replacement re-wraps it as `[length][new font][0]`.
 - Previews show family, weight and glyph count; loose `.ttf` / `.otf` files in the pak are replaced
   byte for byte like any raw file.
 - Offline bitmap `UFont` assets are not re-rasterized — replace the FontFace they reference, or the

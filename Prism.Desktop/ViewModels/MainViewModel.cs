@@ -3940,6 +3940,33 @@ public partial class MainViewModel : ViewModelBase
                 }
             }
 
+            // 字体资产可能把字体数据外置成同名的 .ufont（例如 KARDS）：
+            // 此时真正要替换的是那个 .ufont 文件，而不是空壳 .uasset。
+            if (originalPreview is { Kind: "font" } && isPackage)
+            {
+                string? fontDataFile = null;
+                await _gate.WaitAsync();
+                try
+                {
+                    fontDataFile = await _session.ResolveFontFaceDataFileAsync(assetPath);
+                }
+                catch
+                {
+                    fontDataFile = null;
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+
+                if (!string.IsNullOrWhiteSpace(fontDataFile) &&
+                    !string.Equals(fontDataFile, assetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetPath = fontDataFile;
+                    isPackage = false;
+                }
+            }
+
             string workDir = Path.Combine(Path.GetTempPath(), "prism-desktop-patch", Guid.NewGuid().ToString("N"));
             string inputDir = Path.Combine(workDir, "input");
             Directory.CreateDirectory(inputDir);
@@ -3979,20 +4006,60 @@ public partial class MainViewModel : ViewModelBase
 
                 string extension = Path.GetExtension(targetPath);
                 long totalBytes = mediaFiles.Values.Sum(chunk => (long)chunk.Length);
-                patch = new PatchItem(
-                    kind: "media",
-                    sourcePath: targetPath,
-                    name: Path.GetFileName(targetPath),
-                    format: string.IsNullOrEmpty(extension) ? "文件" : extension.TrimStart('.').ToUpperInvariant(),
-                    sizeLabel: FormatSize(totalBytes),
-                    width: 0,
-                    height: 0,
-                    workDirectory: workDir,
-                    inputUassetPath: string.Empty)
+                if (extension.Equals(".ufont", StringComparison.OrdinalIgnoreCase))
                 {
-                    Detail = $"{FormatSize(totalBytes)}（直接替换字节，不改资产）",
-                };
-                StatusText = $"已加入替换：{patch.Name}（{patch.Format}）";
+                    string localFontPath = Path.Combine(inputDir, Path.GetFileName(targetPath));
+                    byte[] originalFontFile = await File.ReadAllBytesAsync(localFontPath);
+                    FontFileInfo? fontInfo = null;
+                    if (UfontFile.TryInspect(originalFontFile, out _, out FontFileInfo? wrappedInfo, out _))
+                        fontInfo = wrappedInfo;
+                    else if (FontFileInspector.TryInspect(originalFontFile, out FontFileInfo? rawInfo, out _))
+                        fontInfo = rawInfo;
+
+                    var fontDetail = new List<string>();
+                    if (fontInfo is { } info)
+                    {
+                        fontDetail.Add(info.DisplayName);
+                        fontDetail.Add(info.StyleText);
+                        if (info.GlyphCount > 0)
+                            fontDetail.Add($"{info.GlyphCount:N0} 字形");
+                        fontDetail.Add(info.FormatText);
+                    }
+
+                    fontDetail.Add(FormatSize(totalBytes));
+                    fontDetail.Add("UFONT 字体文件");
+                    patch = new PatchItem(
+                        kind: "fontfile",
+                        sourcePath: targetPath,
+                        name: Path.GetFileName(targetPath),
+                        format: "UFONT",
+                        sizeLabel: FormatSize(totalBytes),
+                        width: 0,
+                        height: 0,
+                        workDirectory: workDir,
+                        inputUassetPath: localFontPath)
+                    {
+                        Detail = string.Join(" · ", fontDetail),
+                    };
+                    StatusText = $"已加入替换：{patch.Name}（{fontInfo?.DisplayName ?? "UFONT"}）";
+                }
+                else
+                {
+                    patch = new PatchItem(
+                        kind: "media",
+                        sourcePath: targetPath,
+                        name: Path.GetFileName(targetPath),
+                        format: string.IsNullOrEmpty(extension) ? "文件" : extension.TrimStart('.').ToUpperInvariant(),
+                        sizeLabel: FormatSize(totalBytes),
+                        width: 0,
+                        height: 0,
+                        workDirectory: workDir,
+                        inputUassetPath: string.Empty)
+                    {
+                        Detail = $"{FormatSize(totalBytes)}（直接替换字节，不改资产）",
+                    };
+                    StatusText = $"已加入替换：{patch.Name}（{patch.Format}）";
+                }
             }
             else
             {
@@ -4207,7 +4274,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        if (patch.IsFont)
+        if (patch.IsFont || patch.IsFontFile)
         {
             await PickFontReplacementAsync(patch);
             return;
@@ -4432,12 +4499,12 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    /// <summary>字体：挑一个 TTF / OTF / TTC 文件替换 UFontFace 里内嵌的字体数据。</summary>
+    /// <summary>字体：挑一个 TTF / OTF / TTC / UFONT 文件替换字体数据。</summary>
     private async Task PickFontReplacementAsync(PatchItem patch)
     {
         string? picked = await PickFileAsync(
             "选择替换字体",
-            ["*.ttf", "*.otf", "*.ttc", "*.otc"],
+            ["*.ttf", "*.otf", "*.ttc", "*.otc", "*.ufont"],
             replaceCachePath: null,
             mimeTypes:
             [
@@ -4449,7 +4516,9 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        await RunBusyAsync(() => ApplyFontReplacementAsync(patch, picked));
+        await RunBusyAsync(() => patch.IsFontFile
+            ? ApplyFontFileReplacementAsync(patch, picked)
+            : ApplyFontReplacementAsync(patch, picked));
     }
 
     /// <summary>字体：把新字体的字节写回 UFontFace 的尾部数据，重建 .uasset/.uexp。</summary>
@@ -4488,6 +4557,58 @@ public partial class MainViewModel : ViewModelBase
             }
 
             FontFileInfo font = replacement.NewFont;
+            patch.ReplacementName = Path.GetFileName(picked);
+            patch.ReplacementSourcePath = picked;
+            patch.ReplacementDetail =
+                $"{font.DisplayName} · {font.StyleText} · {font.FormatText} · {FormatSize(font.ByteLength)}";
+            patch.Status = "已替换";
+            StatusText = $"已替换 {patch.Name}（{font.DisplayName}）。";
+            MarkProjectDirty();
+        }
+        catch (Exception ex)
+        {
+            patch.Status = "失败";
+            patch.Error = ex.Message;
+            StatusText = $"字体替换失败：{ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// 字体数据文件（.ufont）：把新字体按原文件的容器布局写回。
+    /// 原文件是 <c>[长度][字体][0]</c> 时重新包装；原本就是裸字体时直接写字体字节。
+    /// </summary>
+    private async Task ApplyFontFileReplacementAsync(PatchItem patch, string picked)
+    {
+        try
+        {
+            string originalPath = patch.OriginalFiles.Values.FirstOrDefault()
+                                  ?? patch.InputUassetPath;
+            if (string.IsNullOrWhiteSpace(originalPath) || !File.Exists(originalPath))
+                throw new FileNotFoundException("找不到原始字体数据文件。");
+
+            byte[] originalBytes = await File.ReadAllBytesAsync(originalPath);
+            byte[] pickedBytes = await File.ReadAllBytesAsync(picked);
+            byte[] fontBytes = UfontFile.TryParse(pickedBytes, out UfontContents pickedContainer, out _)
+                ? pickedContainer.FontData
+                : pickedBytes;
+
+            FontFileInfo font = FontFileInspector.Inspect(fontBytes);
+            bool wrapped = UfontFile.TryParse(originalBytes, out UfontContents originalContainer, out _);
+            byte[] outputBytes = wrapped
+                ? UfontFile.Replace(originalContainer, fontBytes)
+                : fontBytes;
+
+            string outputDir = Path.Combine(patch.WorkDirectory, "output");
+            Directory.CreateDirectory(outputDir);
+            string outputPath = Path.Combine(outputDir, Path.GetFileName(patch.SourcePath));
+            await File.WriteAllBytesAsync(outputPath, outputBytes);
+
+            patch.PatchedFiles.Clear();
+            foreach (string pakPath in patch.OriginalFiles.Keys)
+            {
+                patch.PatchedFiles[pakPath] = outputPath;
+            }
+
             patch.ReplacementName = Path.GetFileName(picked);
             patch.ReplacementSourcePath = picked;
             patch.ReplacementDetail =

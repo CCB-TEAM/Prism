@@ -15,6 +15,8 @@ using CUE4Parse.UE4.Assets.Exports.Sound.Node;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
 using CUE4Parse.UE4.Assets.Exports.Texture;
 using CUE4Parse.UE4.Assets.Exports.Wwise;
+using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Assets.Objects.Properties;
 using CUE4Parse.UE4.Kismet;
 using CUE4Parse.UE4.Objects.Engine;
 using CUE4Parse.UE4.Objects.Engine.Animation;
@@ -423,6 +425,7 @@ public sealed class PakArchiveSession : IDisposable
             }
 
             var deferredBlueprints = new List<UObject>();
+            UObject? deferredFont = null;
             var exportIndex = 0;
             foreach (var export in package.ExportsLazy)
             {
@@ -453,8 +456,16 @@ public sealed class PakArchiveSession : IDisposable
                 if (TryCreateVideoPreview(provider, value, out var videoPreview))
                     return videoPreview;
 
-                if (TryCreateFontPreview(value, out var fontPreview))
+                if (value is UFontFace &&
+                    TryCreateFontPreview(provider, value, fixedPath, out var fontPreview))
+                {
                     return fontPreview;
+                }
+
+                // UFont 包装器常常和 FontFace 在同一个包里（KARDS 的 Interface / DescriptionFont）。
+                // 先记下来，等把整个包扫完：有 FontFace 就优先用 FontFace 的预览。
+                if (value is UFont font && deferredFont is null)
+                    deferredFont = font;
 
                 if (TryCreateModelPreview(value, out var modelPreview))
                     return modelPreview;
@@ -513,6 +524,9 @@ public sealed class PakArchiveSession : IDisposable
 
                 return blueprintPreview;
             }
+
+            if (deferredFont is UFont fontExport)
+                return CreateUFontPreview(provider, fontExport, fixedPath);
 
             var info = await ReadAssetInfoAsync(path, cancellationToken: cancellationToken).ConfigureAwait(false);
             return CreateInfoPreview(info);
@@ -681,6 +695,70 @@ public sealed class PakArchiveSession : IDisposable
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// 找到字体资产实际存放字体数据的包内文件。UE 的 cook 可以把 <c>UFontFace</c> 的字体数据
+    /// 外置成同名 <c>.ufont</c>（例如 KARDS），此时 <c>.uasset</c> 里只剩一个空壳。
+    /// 返回 <c>.ufont</c>/<c>.ttf</c>/<c>.otf</c> 在 Pak 内的路径；内嵌字体的资产返回 null。
+    /// </summary>
+    public Task<string?> ResolveFontFaceDataFileAsync(string path, CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var provider = Provider;
+            var fixedPath = provider.FixPath(path);
+            if (!TryResolveGameFile(provider, fixedPath, out var gameFile))
+                return (string?) null;
+
+            if (!gameFile.IsUePackage)
+            {
+                var extension = NormalizeExtension(gameFile.Extension);
+                return IsDirectFontExtension(extension) ? gameFile.Path : null;
+            }
+
+            IPackage package;
+            try
+            {
+                package = provider.LoadPackage(gameFile);
+            }
+            catch
+            {
+                return (string?) null;
+            }
+
+            var exports = new List<UObject>();
+            foreach (var export in package.ExportsLazy)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    exports.Add(export.Value);
+                }
+                catch
+                {
+                    // 认不出的导出不影响字体数据的定位
+                }
+            }
+
+            if (exports.OfType<UFontFace>().Any(face => face.FontFaceData?.Data is { Length: > 0 }))
+                return (string?) null; // 字体在内嵌数据里，不走外置文件这条路
+
+            foreach (UFontFace face in exports.OfType<UFontFace>())
+            {
+                if (TryFindUfontSidecar(provider, fixedPath, face.Name, out string sidecar))
+                    return sidecar;
+            }
+
+            foreach (UFont font in exports.OfType<UFont>())
+            {
+                if (TryFindUfontSidecarForFont(provider, fixedPath, font, out string sidecar))
+                    return sidecar;
+            }
+
+            return (string?) null;
+        }, cancellationToken);
+    }
+
     private async Task<AssetPreviewDto> ReadDirectFilePreviewAsync(GameFile file, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -710,7 +788,7 @@ public sealed class PakArchiveSession : IDisposable
         if (IsDirectFontExtension(extension) && file.Size <= MaxInlineMediaPreviewBytes)
         {
             var fontData = await file.ReadAsync().ConfigureAwait(false);
-            return CreateFontFilePreview(file.Name, fontData);
+            return CreateFontFilePreview(file.Name, extension, fontData);
         }
 
         if (!isAudio && !isVideo)
@@ -921,94 +999,148 @@ public sealed class PakArchiveSession : IDisposable
         return true;
     }
 
-    private static bool TryCreateFontPreview(UObject export, out AssetPreviewDto preview)
+    private static bool TryCreateFontPreview(
+        DefaultFileProvider provider,
+        UObject export,
+        string fixedPath,
+        out AssetPreviewDto preview)
     {
         preview = default!;
+        if (export is not UFontFace face)
+            return false;
 
-        if (export is UFontFace face)
+        byte[]? data = face.FontFaceData?.Data;
+        string? dataSource = data is { Length: > 0 } ? "内嵌字体" : null;
+
+        if (data is not { Length: > 0 } &&
+            TryFindUfontSidecar(provider, fixedPath, face.Name, out string sidecar) &&
+            TryResolveGameFile(provider, sidecar, out var sidecarFile))
         {
-            byte[]? data = face.FontFaceData?.Data;
-            var details = new List<AssetPreviewDetailDto>
+            byte[] sidecarBytes = sidecarFile.Read();
+            if (UfontFile.TryParse(sidecarBytes, out UfontContents contents, out _))
             {
-                new("Export", face.ExportType),
-            };
-
-            string? problem = null;
-            FontFileInfo? info = null;
-            if (data is { Length: > 0 })
+                data = contents.FontData;
+                dataSource = $"UFONT · {Path.GetFileName(sidecar)}";
+            }
+            else if (FontFileInspector.LooksLikeFont(sidecarBytes))
             {
-                if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
-                {
-                    details.Add(new("Font", info.DisplayName));
-                    if (!string.IsNullOrWhiteSpace(info.Family))
-                        details.Add(new("Family", info.Family));
-                    if (!string.IsNullOrWhiteSpace(info.Subfamily))
-                        details.Add(new("Style", $"{info.Subfamily}（{info.StyleText}）"));
-                    if (info.GlyphCount > 0)
-                        details.Add(new("Glyphs", info.GlyphCount.ToString("N0")));
-                    details.Add(new("Format", info.FormatText));
-                }
-                else
-                {
-                    details.Add(new("Format", "字体数据"));
-                    problem = error;
-                }
+                data = sidecarBytes;
+                dataSource = $"外部字体 · {Path.GetFileName(sidecar)}";
+            }
+        }
 
-                details.Add(new("Size", FormatBytes(data.Length)));
+        var details = new List<AssetPreviewDetailDto>
+        {
+            new("Export", face.ExportType),
+        };
+        if (dataSource is not null)
+            details.Add(new("Data", dataSource));
+
+        string? problem = null;
+        FontFileInfo? info = null;
+        if (data is { Length: > 0 })
+        {
+            if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
+            {
+                AddFontDetails(details, info);
             }
             else
             {
-                problem = "这个 FontFace 没有内嵌字体数据，字体来自外部 .ttf / .otf 文件。";
+                details.Add(new("Format", "字体数据"));
+                problem = error;
             }
 
-            if (face.TryGetValue(out string sourceFilename, "SourceFilename") &&
-                !string.IsNullOrWhiteSpace(sourceFilename))
-            {
-                details.Add(new("Source", sourceFilename));
-            }
-
-            preview = new AssetPreviewDto(
-                "font",
-                info?.DisplayName ?? face.Name,
-                details,
-                Text: problem);
-            return true;
+            details.Add(new("Size", FormatBytes(data.Length)));
         }
-
-        if (export is UFont font)
+        else
         {
-            int remapCount = font.CharRemap?.Count ?? 0;
-            preview = new AssetPreviewDto(
-                "font",
-                font.Name,
-                [
-                    new("Export", font.ExportType),
-                    new("Type", "UFont 字体集合 / 位图缓存"),
-                    new("Characters", remapCount.ToString("N0")),
-                ],
-                Text: "UFont 无法直接替换。请改选它引用的 FontFace 或包里的 .ttf / .otf 文件。");
-            return true;
+            problem = "这个 FontFace 没有内嵌字体数据，也没找到同名的 .ufont 文件。";
         }
 
-        return false;
+        if (face.TryGetValue(out string sourceFilename, "SourceFilename") &&
+            !string.IsNullOrWhiteSpace(sourceFilename))
+        {
+            details.Add(new("Source", sourceFilename));
+        }
+
+        preview = new AssetPreviewDto(
+            "font",
+            info?.DisplayName ?? face.Name,
+            details,
+            Text: problem);
+        return true;
     }
 
-    private static AssetPreviewDto CreateFontFilePreview(string title, byte[] data)
+    private static AssetPreviewDto CreateUFontPreview(
+        DefaultFileProvider provider,
+        UFont font,
+        string fixedPath)
     {
+        if (TryFindUfontSidecarForFont(provider, fixedPath, font, out string sidecar) &&
+            TryResolveGameFile(provider, sidecar, out var sidecarFile))
+        {
+            byte[] sidecarBytes = sidecarFile.Read();
+            if (UfontFile.TryParse(sidecarBytes, out UfontContents contents, out _) &&
+                FontFileInspector.TryInspect(contents.FontData, out FontFileInfo? info, out _) &&
+                info is not null)
+            {
+                var details = new List<AssetPreviewDetailDto>
+                {
+                    new("Export", font.ExportType),
+                    new("Data", $"UFONT · {Path.GetFileName(sidecar)}"),
+                };
+                AddFontDetails(details, info);
+                details.Add(new("Size", FormatBytes(contents.FontData.Length)));
+                return new AssetPreviewDto("font", info.DisplayName, details);
+            }
+
+            if (FontFileInspector.TryInspect(sidecarBytes, out FontFileInfo? rawInfo, out _) && rawInfo is not null)
+            {
+                var details = new List<AssetPreviewDetailDto>
+                {
+                    new("Export", font.ExportType),
+                    new("Data", $"外部字体 · {Path.GetFileName(sidecar)}"),
+                };
+                AddFontDetails(details, rawInfo);
+                details.Add(new("Size", FormatBytes(sidecarBytes.Length)));
+                return new AssetPreviewDto("font", rawInfo.DisplayName, details);
+            }
+        }
+
+        int remapCount = font.CharRemap?.Count ?? 0;
+        return new AssetPreviewDto(
+            "font",
+            font.Name,
+            [
+                new("Export", font.ExportType),
+                new("Type", "UFont 字体集合 / 位图缓存"),
+                new("Characters", remapCount.ToString("N0")),
+            ],
+            Text: "UFont 无法直接替换。请改选它引用的 FontFace 或包里的 .ufont / .ttf / .otf 文件。");
+    }
+
+    private static AssetPreviewDto CreateFontFilePreview(string title, string extension, byte[] data)
+    {
+        byte[] inspectData = data;
+        string? container = null;
+        if (extension.Equals("ufont", StringComparison.OrdinalIgnoreCase) || UfontFile.LooksLikeUfont(data))
+        {
+            if (UfontFile.TryParse(data, out UfontContents contents, out _))
+            {
+                inspectData = contents.FontData;
+                container = contents.HasGeometryCount ? "UFONT（含字形缓存位）" : "UFONT";
+            }
+        }
+
         var details = new List<AssetPreviewDetailDto>();
         string? problem = null;
         FontFileInfo? info = null;
-        if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
+        if (FontFileInspector.TryInspect(inspectData, out info, out string? error) && info is not null)
         {
-            details.Add(new("Font", info.DisplayName));
-            if (!string.IsNullOrWhiteSpace(info.Family))
-                details.Add(new("Family", info.Family));
-            if (!string.IsNullOrWhiteSpace(info.Subfamily))
-                details.Add(new("Style", $"{info.Subfamily}（{info.StyleText}）"));
-            if (info.GlyphCount > 0)
-                details.Add(new("Glyphs", info.GlyphCount.ToString("N0")));
-            details.Add(new("Format", info.FormatText));
-            details.Add(new("Size", FormatBytes(data.Length)));
+            AddFontDetails(details, info);
+            if (container is not null)
+                details.Add(new("Container", container));
+            details.Add(new("Size", FormatBytes(inspectData.Length)));
         }
         else
         {
@@ -1022,6 +1154,120 @@ public sealed class PakArchiveSession : IDisposable
             info?.DisplayName ?? title,
             details,
             Text: problem);
+    }
+
+    private static void AddFontDetails(List<AssetPreviewDetailDto> details, FontFileInfo info)
+    {
+        details.Add(new("Font", info.DisplayName));
+        if (!string.IsNullOrWhiteSpace(info.Family))
+            details.Add(new("Family", info.Family));
+        if (!string.IsNullOrWhiteSpace(info.Subfamily))
+            details.Add(new("Style", $"{info.Subfamily}（{info.StyleText}）"));
+        if (info.GlyphCount > 0)
+            details.Add(new("Glyphs", info.GlyphCount.ToString("N0")));
+        details.Add(new("Format", info.FormatText));
+    }
+
+    private static bool TryFindUfontSidecar(
+        DefaultFileProvider provider,
+        string assetPath,
+        string exportName,
+        out string sidecarPath)
+    {
+        sidecarPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(exportName))
+            return false;
+
+        string normalized = assetPath.Replace('\\', '/');
+        int slash = normalized.LastIndexOf('/');
+        string folder = slash >= 0 ? normalized[..(slash + 1)] : string.Empty;
+        string candidate = folder + exportName + ".ufont";
+        if (!provider.TryGetGameFile(candidate, out _))
+            return false;
+
+        sidecarPath = candidate;
+        return true;
+    }
+
+    private static bool TryFindUfontSidecarForFont(
+        DefaultFileProvider provider,
+        string assetPath,
+        UFont font,
+        out string sidecarPath)
+    {
+        sidecarPath = string.Empty;
+        if (!font.TryGetValue(out FStructFallback composite, "CompositeFont"))
+            return false;
+
+        FPropertyTag? defaultTypeface = composite.Properties
+            .FirstOrDefault(property => string.Equals(property.Name.Text, "DefaultTypeface", StringComparison.OrdinalIgnoreCase));
+        if (!TryFindLocalFontFaceAsset(defaultTypeface?.Tag?.GenericValue, out string reference, 0))
+            return false;
+
+        return TryFindUfontSidecar(provider, assetPath, reference, out sidecarPath);
+    }
+
+    private static bool TryFindLocalFontFaceAsset(object? value, out string reference, int depth)
+    {
+        reference = string.Empty;
+        if (value is null || depth > 8)
+            return false;
+
+        switch (value)
+        {
+            case FScriptStruct script:
+                return TryFindLocalFontFaceAsset(script.StructType, out reference, depth + 1);
+
+            case FFontData fontData:
+                return TryReadReferenceName(fontData.LocalFontFaceAsset, out reference);
+
+            case AbstractPropertyHolder holder:
+                foreach (FPropertyTag property in holder.Properties)
+                {
+                    if (string.Equals(property.Name.Text, "LocalFontFaceAsset", StringComparison.OrdinalIgnoreCase) &&
+                        TryReadReferenceName(property.Tag?.GenericValue, out reference))
+                    {
+                        return true;
+                    }
+
+                    if (TryFindLocalFontFaceAsset(property.Tag?.GenericValue, out reference, depth + 1))
+                        return true;
+                }
+
+                return false;
+
+            case UScriptArray array:
+                foreach (FPropertyTagType item in array.Properties)
+                {
+                    if (TryFindLocalFontFaceAsset(item.GenericValue, out reference, depth + 1))
+                        return true;
+                }
+
+                return false;
+
+            case FPropertyTagType tagType:
+                return TryFindLocalFontFaceAsset(tagType.GenericValue, out reference, depth + 1);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryReadReferenceName(object? value, out string reference)
+    {
+        reference = string.Empty;
+        string? name = value switch
+        {
+            FPackageIndex index => index.ResolvedObject?.Name.Text ?? index.Name,
+            ResolvedObject resolved => resolved.Name.Text,
+            _ => null,
+        };
+
+        if (string.IsNullOrWhiteSpace(name) || string.Equals(name, "None", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        reference = name;
+        return true;
     }
 
     private static bool TryReadAudioPayload(UObject export, out AudioPayloadDto payload)
@@ -3180,7 +3426,7 @@ public sealed class PakArchiveSession : IDisposable
 
     private static bool IsDirectFontExtension(string extension)
     {
-        return extension is "ttf" or "otf" or "ttc" or "otc";
+        return extension is "ttf" or "otf" or "ttc" or "otc" or "ufont";
     }
 
     private static string NormalizeExtension(string? extension)
