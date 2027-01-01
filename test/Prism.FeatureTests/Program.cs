@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using PakTool.Core;
 using Prism.Desktop.Services.Widgets;
+using UAssetFont.Core;
 using UAssetTexture.Core;
 using Avalonia;
 using Avalonia.Controls;
@@ -2541,6 +2542,182 @@ try
             "桌面不列安卓的 .so");
         Check(aboutVm.DependencyHeadline.Contains("外部组件"),
             "桌面的说明写清楚依赖的是外部组件");
+    }
+
+    Section("F21 · 字体替换（UFontFace + 裸字体文件）");
+
+    string repoRootForFont = LocateRepoRoot();
+    string? fontUsmap = FirstExistingFile(
+        Path.Combine(repoRootForFont, "Mapping.usmap"),
+        Path.Combine(repoRootForFont, "reference", "Mapping.usmap"),
+        Path.Combine(repoRootForFont, "test", "Mapping.usmap"));
+    string realFontPath = Path.Combine(repoRootForFont, "reference", "FModel", "Resources", "BurbankBigCondensed-Bold.ttf");
+    string fontTemplateAsset = Path.Combine(repoRootForFont, "test", "M_Card.uasset");
+    string fontTemplateUexp = Path.Combine(repoRootForFont, "test", "M_Card.uexp");
+
+    if (File.Exists(realFontPath))
+    {
+        byte[] realFontBytes = File.ReadAllBytes(realFontPath);
+        FontFileInfo fontInfo = FontFileInspector.Inspect(realFontBytes);
+        Check(fontInfo.Format == FontFileFormat.TrueType, $"TTF 文件识别为 TrueType（{fontInfo.FormatText}）");
+        Check(!string.IsNullOrWhiteSpace(fontInfo.Family), $"读出字体家族（{fontInfo.Family}）");
+        Check(fontInfo.GlyphCount > 0, $"读出字形数量（{fontInfo.GlyphCount}）");
+        Check(fontInfo.IsBold && fontInfo.StyleText == "粗体", $"读出字重（{fontInfo.StyleText}）");
+        Check(!FontFileInspector.TryInspect([1, 2, 3, 4], out _, out string? fontError) &&
+              !string.IsNullOrWhiteSpace(fontError),
+            "随机字节不会被当成字体");
+    }
+    else
+    {
+        Console.WriteLine("        跳过字体解析断言（缺少 reference 下的 TTF）");
+    }
+
+    bool hasFontFaceFixture = fontUsmap is not null && File.Exists(realFontPath) &&
+                              File.Exists(fontTemplateAsset) && File.Exists(fontTemplateUexp);
+    if (hasFontFaceFixture)
+    {
+        byte[] realFontBytes = File.ReadAllBytes(realFontPath);
+        byte[] newFontBytes = [.. realFontBytes, 0, 0, 0, 0];
+        string newFontPath = Path.Combine(root, "PrismTestFont.ttf");
+        File.WriteAllBytes(newFontPath, newFontBytes);
+
+        // 用 M_Card 当模板改造成一个 UFontFace：类名、导出名与尾部数据都换成字体资产的样子。
+        var fontMappings = new UAssetAPI.Unversioned.Usmap(fontUsmap!);
+        var fontAsset = new UAssetAPI.UAsset(fontTemplateAsset, EngineVersion.VER_UE5_6, fontMappings);
+        UAssetAPI.ExportTypes.NormalExport fontExport = fontAsset.Exports
+            .OfType<UAssetAPI.ExportTypes.NormalExport>()
+            .First();
+        if (fontExport.ClassIndex.Index < 0)
+        {
+            UAssetAPI.Import classImport = fontAsset.Imports[-fontExport.ClassIndex.Index - 1];
+            classImport.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "FontFace");
+        }
+        foreach (UAssetAPI.Import import in fontAsset.Imports)
+        {
+            if (import.ObjectName.ToString().StartsWith("Default__", StringComparison.Ordinal))
+                import.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "Default__FontFace");
+        }
+        fontExport.ObjectName = new UAssetAPI.UnrealTypes.FName(fontAsset, "F_TestFontFace");
+        fontExport.Data.Clear();
+        // UAssetAPI 对空的无版本化属性不写头部，这里改写成普通带标签属性 + None 结束符，
+        // 让 CUE4Parse 能按正常路径读到尾部字体数据（真实字体资产两种写法都有）。
+        fontAsset.PackageFlags &= ~UAssetAPI.UnrealTypes.EPackageFlags.PKG_UnversionedProperties;
+        fontAsset.AddNameReference(new UAssetAPI.UnrealTypes.FString("None"));
+        bool hasCookedBool = fontAsset.ObjectVersionUE5 >= UAssetAPI.UnrealTypes.ObjectVersionUE5.INITIAL_VERSION;
+        bool hasGeometryFlag = (int) fontAsset.GetCustomVersion<UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion>() >=
+                               (int) UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion.AddedPreprocessedFontGeometry;
+        fontExport.Extras = FontFacePatcher.BuildExtras(hasCookedBool, true, realFontBytes, hasGeometryFlag);
+
+        string fontSrcDir = Path.Combine(root, "font-src");
+        Directory.CreateDirectory(fontSrcDir);
+        string fontSrcStem = Path.Combine(fontSrcDir, "F_TestFontFace");
+        fontAsset.Write(fontSrcStem + ".uasset");
+
+        FontFaceInfo beforeFont = FontFacePatcher.Inspect(fontSrcStem + ".uasset", fontUsmap);
+        Check(beforeFont.CanReplace, $"FontFace 可以替换（{beforeFont.Problem ?? "无阻碍"}）");
+        Check(beforeFont.EmbeddedFont?.DisplayName is { Length: > 0 }, $"FontFace 读出内嵌字体（{beforeFont.EmbeddedFont?.DisplayName}）");
+        Check(beforeFont.EmbeddedBytes == realFontBytes.Length, "内嵌字体长度与原始字体一致");
+
+        FontFaceReplacement fontReplacement = FontFacePatcher.Replace(fontSrcStem + ".uasset", newFontBytes, fontUsmap);
+        Check(fontReplacement.After.EmbeddedBytes == newFontBytes.Length,
+            $"替换后内嵌字体长度跟着新字体变化（{fontReplacement.After.EmbeddedBytes}）");
+        string patchedStem = Path.Combine(fontSrcDir, "F_Patched");
+        File.WriteAllBytes(patchedStem + ".uasset", fontReplacement.Uasset);
+        File.WriteAllBytes(patchedStem + ".uexp", fontReplacement.Uexp);
+        FontFaceInfo afterFont = FontFacePatcher.Inspect(patchedStem + ".uasset", fontUsmap);
+        Check(afterFont.CanReplace && afterFont.EmbeddedBytes == newFontBytes.Length,
+            $"替换后的资产仍能按同一套布局解析（{afterFont.EmbeddedBytes} 字节）");
+
+        const string fontAssetPath = "Kards/Content/Fonts/F_TestFontFace.uasset";
+        const string rawFontPakPath = "Kards/Content/Fonts/RawFont.ttf";
+        string fontPak = Path.Combine(root, "font.pak");
+        ModifiedPakPackService.Pack(new ModifiedPakRequest(
+        [
+            new ModifiedPakFile(fontSrcStem + ".uasset", fontAssetPath),
+            new ModifiedPakFile(fontSrcStem + ".uexp", "Kards/Content/Fonts/F_TestFontFace.uexp"),
+            new ModifiedPakFile(realFontPath, rawFontPakPath),
+        ], fontPak));
+
+        using (var fontSession = new PakArchiveSession())
+        {
+            // 无头 UI 初始化后主线程带着 Avalonia 的同步上下文，这里直接阻塞等待，
+            // 避免 await 的续体被派发到没有在泵的消息循环上。
+            fontSession.OpenAsync(new PakOpenOptions([fontPak], UsmapPath: fontUsmap)).GetAwaiter().GetResult();
+            AssetPreviewDto facePreview = fontSession.ReadPreviewAsync(fontAssetPath).GetAwaiter().GetResult();
+            Check(facePreview.Kind == "font", $"UFontFace 预览 Kind 是 font（{facePreview.Kind}）");
+            Check(facePreview.Details.Any(detail => detail.Label == "Font" && !string.IsNullOrWhiteSpace(detail.Value)),
+                "预览列出字体家族");
+
+            AssetPreviewDto rawPreview = fontSession.ReadPreviewAsync(rawFontPakPath).GetAwaiter().GetResult();
+            Check(rawPreview.Kind == "font", $"裸 .ttf 预览 Kind 是 font（{rawPreview.Kind}）");
+        }
+
+        // 替换后的资产重新打成 Pak，用 CUE4Parse 再读一遍：尾部数据的长度变化不能破坏包读取。
+        string patchedFontPak = Path.Combine(root, "font-patched.pak");
+        ModifiedPakPackService.Pack(new ModifiedPakRequest(
+        [
+            new ModifiedPakFile(patchedStem + ".uasset", fontAssetPath),
+            new ModifiedPakFile(patchedStem + ".uexp", "Kards/Content/Fonts/F_TestFontFace.uexp"),
+        ], patchedFontPak));
+        using (var patchedFontSession = new PakArchiveSession())
+        {
+            patchedFontSession.OpenAsync(new PakOpenOptions([patchedFontPak], UsmapPath: fontUsmap)).GetAwaiter().GetResult();
+            AssetPreviewDto patchedPreview = patchedFontSession.ReadPreviewAsync(fontAssetPath).GetAwaiter().GetResult();
+            Check(patchedPreview.Kind == "font" && patchedPreview.Text is null,
+                $"替换后的字体资产能被 CUE4Parse 正常读出（{patchedPreview.Kind} / {patchedPreview.Text ?? "无错误"}）");
+        }
+
+        Prism.FeatureTests.UiFixture.EnsureInitialized();
+        try
+        {
+            var fontVm = new Prism.Desktop.ViewModels.MainViewModel
+            {
+                PakPath = fontPak,
+                UsmapPath = fontUsmap,
+            };
+            RunVmCommand(fontVm, fontVm.OpenPakCommand);
+            EnterFolder(fontVm, "Kards");
+            EnterFolder(fontVm, "Content");
+            EnterFolder(fontVm, "Fonts");
+
+            Prism.Desktop.Models.EntryItem? faceEntry = fontVm.Entries
+                .FirstOrDefault(entry => !entry.IsDirectory && entry.Name.Equals("F_TestFontFace.uasset", StringComparison.OrdinalIgnoreCase));
+            Check(faceEntry is not null, "字体资产出现在列表里");
+            fontVm.SelectedItem = faceEntry;
+            RunVmCommand(fontVm, fontVm.AddSelectedToPatchCommand);
+
+            Prism.Desktop.Models.PatchItem? facePatch = fontVm.PatchItems.FirstOrDefault();
+            Check(facePatch is not null && facePatch.IsFont, $"FontFace「加入替换」后被识别为字体替换（kind={facePatch?.Kind}）");
+            Check(facePatch?.Detail.Contains("Burbank", StringComparison.OrdinalIgnoreCase) == true,
+                $"字体替换项带字体信息（{facePatch?.Detail}）");
+
+            fontVm.FilePickerOverride = (_, _) => Task.FromResult<string?>(newFontPath);
+            RunVmCommand(fontVm, fontVm.PickReplacementCommand);
+            Check(facePatch?.IsReplaced == true, $"字体替换完成（{facePatch?.Error ?? "无错误"}）");
+            Check(facePatch?.PatchedFiles.Count == 2, $"字体替换产出 .uasset/.uexp（{facePatch?.PatchedFiles.Count} 个文件）");
+            Check(facePatch?.ReplacementDetail?.Contains("TTF") == true,
+                $"替换信息带新字体格式（{facePatch?.ReplacementDetail}）");
+
+            Prism.Desktop.Models.EntryItem? rawEntry = fontVm.Entries
+                .FirstOrDefault(entry => !entry.IsDirectory && entry.Name.Equals("RawFont.ttf", StringComparison.OrdinalIgnoreCase));
+            Check(rawEntry is not null, "裸 .ttf 出现在列表里");
+            fontVm.SelectedItem = rawEntry;
+            RunVmCommand(fontVm, fontVm.AddSelectedToPatchCommand);
+            Prism.Desktop.Models.PatchItem? rawPatch = fontVm.PatchItems.LastOrDefault();
+            Check(rawPatch is not null && rawPatch.IsMedia, $"裸 .ttf 仍走原始文件替换（kind={rawPatch?.Kind}）");
+            fontVm.FilePickerOverride = (_, _) => Task.FromResult<string?>(newFontPath);
+            RunVmCommand(fontVm, fontVm.PickReplacementCommand);
+            Check(rawPatch?.IsReplaced == true && rawPatch.PatchedFiles.Count == 1,
+                $"裸 .ttf 替换完成（{rawPatch?.Error ?? "无错误"}）");
+        }
+        catch (Exception ex)
+        {
+            Check(false, $"字体替换流程抛出异常：{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+    else
+    {
+        Console.WriteLine("        跳过字体资产流程断言（缺少模板资产或映射文件）");
     }
 
     Section("结果");

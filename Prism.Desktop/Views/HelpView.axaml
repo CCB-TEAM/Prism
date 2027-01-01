@@ -251,12 +251,7 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="10,8,10,6" />
-                    <TextBlock FontSize="{DynamicResource Fs10}"
-                               Foreground="{DynamicResource TextMutedBrush}"
-                               TextWrapping="Wrap"
-                               Margin="10,0"
-                               Text="文档随版本更新，截图取自当前版本的实际界面。" />
+
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Spacing="16">

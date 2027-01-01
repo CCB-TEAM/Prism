@@ -588,7 +588,6 @@
                             <Grid Classes="row" ColumnDefinitions="*,Auto">
                                 <StackPanel Grid.Column="0" Spacing="2">
                                     <TextBlock Text="Pak、映射与输出路径" Classes="row-label" />
-                                    <TextBlock Text="这些路径跟着各自的业务页走，避免两处改同一份状态。" Classes="row-desc" />
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="前往配置"
                                         Classes="accent"

@@ -6,6 +6,7 @@ using CUE4Parse.MappingsProvider.Usmap;
 using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.Animation;
+using CUE4Parse.UE4.Assets.Exports.Engine.Font;
 using CUE4Parse.UE4.Assets.Exports.Material;
 using CUE4Parse.UE4.Assets.Exports.Nanite;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
@@ -34,6 +35,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using UAssetFont.Core;
 
 namespace PakTool.Core;
 
@@ -451,6 +453,9 @@ public sealed class PakArchiveSession : IDisposable
                 if (TryCreateVideoPreview(provider, value, out var videoPreview))
                     return videoPreview;
 
+                if (TryCreateFontPreview(value, out var fontPreview))
+                    return fontPreview;
+
                 if (TryCreateModelPreview(value, out var modelPreview))
                     return modelPreview;
 
@@ -702,6 +707,12 @@ public sealed class PakArchiveSession : IDisposable
                 CanPlay: true);
         }
 
+        if (IsDirectFontExtension(extension) && file.Size <= MaxInlineMediaPreviewBytes)
+        {
+            var fontData = await file.ReadAsync().ConfigureAwait(false);
+            return CreateFontFilePreview(file.Name, fontData);
+        }
+
         if (!isAudio && !isVideo)
         {
             return new AssetPreviewDto(
@@ -908,6 +919,109 @@ public sealed class PakArchiveSession : IDisposable
                         : "This decoded audio format is not supported by the embedded browser player. Export raw to play it externally.",
             CanPlay: canPlay);
         return true;
+    }
+
+    private static bool TryCreateFontPreview(UObject export, out AssetPreviewDto preview)
+    {
+        preview = default!;
+
+        if (export is UFontFace face)
+        {
+            byte[]? data = face.FontFaceData?.Data;
+            var details = new List<AssetPreviewDetailDto>
+            {
+                new("Export", face.ExportType),
+            };
+
+            string? problem = null;
+            FontFileInfo? info = null;
+            if (data is { Length: > 0 })
+            {
+                if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
+                {
+                    details.Add(new("Font", info.DisplayName));
+                    if (!string.IsNullOrWhiteSpace(info.Family))
+                        details.Add(new("Family", info.Family));
+                    if (!string.IsNullOrWhiteSpace(info.Subfamily))
+                        details.Add(new("Style", $"{info.Subfamily}（{info.StyleText}）"));
+                    if (info.GlyphCount > 0)
+                        details.Add(new("Glyphs", info.GlyphCount.ToString("N0")));
+                    details.Add(new("Format", info.FormatText));
+                }
+                else
+                {
+                    details.Add(new("Format", "字体数据"));
+                    problem = error;
+                }
+
+                details.Add(new("Size", FormatBytes(data.Length)));
+            }
+            else
+            {
+                problem = "这个 FontFace 没有内嵌字体数据，字体来自外部 .ttf / .otf 文件。";
+            }
+
+            if (face.TryGetValue(out string sourceFilename, "SourceFilename") &&
+                !string.IsNullOrWhiteSpace(sourceFilename))
+            {
+                details.Add(new("Source", sourceFilename));
+            }
+
+            preview = new AssetPreviewDto(
+                "font",
+                info?.DisplayName ?? face.Name,
+                details,
+                Text: problem);
+            return true;
+        }
+
+        if (export is UFont font)
+        {
+            int remapCount = font.CharRemap?.Count ?? 0;
+            preview = new AssetPreviewDto(
+                "font",
+                font.Name,
+                [
+                    new("Export", font.ExportType),
+                    new("Type", "UFont 字体集合 / 位图缓存"),
+                    new("Characters", remapCount.ToString("N0")),
+                ],
+                Text: "UFont 无法直接替换。请改选它引用的 FontFace 或包里的 .ttf / .otf 文件。");
+            return true;
+        }
+
+        return false;
+    }
+
+    private static AssetPreviewDto CreateFontFilePreview(string title, byte[] data)
+    {
+        var details = new List<AssetPreviewDetailDto>();
+        string? problem = null;
+        FontFileInfo? info = null;
+        if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
+        {
+            details.Add(new("Font", info.DisplayName));
+            if (!string.IsNullOrWhiteSpace(info.Family))
+                details.Add(new("Family", info.Family));
+            if (!string.IsNullOrWhiteSpace(info.Subfamily))
+                details.Add(new("Style", $"{info.Subfamily}（{info.StyleText}）"));
+            if (info.GlyphCount > 0)
+                details.Add(new("Glyphs", info.GlyphCount.ToString("N0")));
+            details.Add(new("Format", info.FormatText));
+            details.Add(new("Size", FormatBytes(data.Length)));
+        }
+        else
+        {
+            details.Add(new("Format", "字体文件"));
+            details.Add(new("Size", FormatBytes(data.Length)));
+            problem = error;
+        }
+
+        return new AssetPreviewDto(
+            "font",
+            info?.DisplayName ?? title,
+            details,
+            Text: problem);
     }
 
     private static bool TryReadAudioPayload(UObject export, out AudioPayloadDto payload)
@@ -3062,6 +3176,11 @@ public sealed class PakArchiveSession : IDisposable
     private static bool IsDirectVideoExtension(string extension)
     {
         return extension is "mp4" or "m4v" or "webm" or "mov" or "ogv";
+    }
+
+    private static bool IsDirectFontExtension(string extension)
+    {
+        return extension is "ttf" or "otf" or "ttc" or "otc";
     }
 
     private static string NormalizeExtension(string? extension)

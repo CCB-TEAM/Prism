@@ -42,6 +42,14 @@ Browse pak contents, preview textures / audio / 3D meshes / localization, export
   committed — see [tools/README.md](tools/README.md)) when the native library is missing.
 - Video replacement follows the same rail and works on both platforms as well.
 
+**Font replacement**
+- Pick a `UFontFace` asset (with embedded TTF/OTF), supply a new `.ttf` / `.otf` / `.ttc`, and it rewrites
+  the embedded font data to build a patch pak.
+- Previews show family, weight and glyph count; loose `.ttf` / `.otf` files in the pak are replaced
+  byte for byte like any raw file.
+- Offline bitmap `UFont` assets are not re-rasterized — replace the FontFace they reference, or the
+  loose font file in the pak.
+
 **Mod projects (`.prismproj`)**
 - Save the replacement list as a project. It stores a **recipe, not a snapshot** — which assets,
   which source files, which options — and re-extracts and re-encodes on build. So an old project

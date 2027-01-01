@@ -15,4 +15,5 @@
   <Project Path="UAssetTexture.PakConversion/UAssetTexture.PakConversion.csproj" />
   <Project Path="UAssetCLI/UAssetCLI.csproj" />
   <Project Path="UAssetAudio.Core/UAssetAudio.Core.csproj" />
+  <Project Path="UAssetFont.Core/UAssetFont.Core.csproj" />
 </Solution>

@@ -14,6 +14,7 @@ using Prism.Desktop.Services;
 using UAssetAPI;
 using UAssetAPI.UnrealTypes;
 using UAssetAudio.Core;
+using UAssetFont.Core;
 using UAssetTexture.Core;
 
 namespace Prism.Desktop.ViewModels;
@@ -4062,7 +4063,11 @@ public partial class MainViewModel : ViewModelBase
 
                     string inputUassetPath = Path.Combine(inputDir, baseName + ".uasset");
 
-                    if (originalPreview is { Kind: "audio" })
+                    if (originalPreview is { Kind: "font" })
+                    {
+                        patch = CreateFontPatch(assetPath, baseName, inputUassetPath, workDir);
+                    }
+                    else if (originalPreview is { Kind: "audio" })
                     {
                         patch = CreateAudioPatch(assetPath, baseName, inputUassetPath, workDir);
                     }
@@ -4140,6 +4145,45 @@ public partial class MainViewModel : ViewModelBase
         return patch;
     }
 
+    /// <summary>字体替换项：确认这是个带内嵌字体数据的 UFontFace，并登记字体信息。</summary>
+    private PatchItem CreateFontPatch(string sourcePath, string baseName, string inputUassetPath, string workDir)
+    {
+        FontFaceInfo info = FontFacePatcher.Inspect(inputUassetPath, NullIfWhiteSpace(UsmapPath));
+        if (!info.CanReplace)
+            throw new InvalidOperationException($"{baseName} 无法替换：{info.Problem}");
+
+        var detail = new List<string>();
+        if (info.EmbeddedFont is { } font)
+        {
+            detail.Add(font.DisplayName);
+            detail.Add(font.StyleText);
+            if (font.GlyphCount > 0)
+                detail.Add($"{font.GlyphCount:N0} 字形");
+        }
+
+        detail.Add(info.FormatText);
+        detail.Add(FormatSize(info.EmbeddedBytes));
+        if (!string.IsNullOrWhiteSpace(info.SourceFilename))
+            detail.Add($"源文件名 {info.SourceFilename}");
+
+        var patch = new PatchItem(
+            kind: "font",
+            sourcePath: sourcePath,
+            name: baseName,
+            format: info.FormatText,
+            sizeLabel: FormatSize(info.EmbeddedBytes),
+            width: 0,
+            height: 0,
+            workDirectory: workDir,
+            inputUassetPath: inputUassetPath)
+        {
+            Detail = string.Join(" · ", detail),
+        };
+
+        StatusText = $"已加入替换：{baseName}（{info.EmbeddedFont?.DisplayName ?? info.FormatText}）";
+        return patch;
+    }
+
     [RelayCommand(CanExecute = nameof(CanPickReplacement))]
     private async Task PickReplacementAsync()
     {
@@ -4160,6 +4204,12 @@ public partial class MainViewModel : ViewModelBase
         if (patch.IsAudio)
         {
             await PickAudioReplacementAsync(patch);
+            return;
+        }
+
+        if (patch.IsFont)
+        {
+            await PickFontReplacementAsync(patch);
             return;
         }
 
@@ -4379,6 +4429,78 @@ public partial class MainViewModel : ViewModelBase
                 patch.Error = ex.Message;
                 StatusText = $"音频替换失败：{ex.Message}";
             }
+        }
+    }
+
+    /// <summary>字体：挑一个 TTF / OTF / TTC 文件替换 UFontFace 里内嵌的字体数据。</summary>
+    private async Task PickFontReplacementAsync(PatchItem patch)
+    {
+        string? picked = await PickFileAsync(
+            "选择替换字体",
+            ["*.ttf", "*.otf", "*.ttc", "*.otc"],
+            replaceCachePath: null,
+            mimeTypes:
+            [
+                "font/ttf", "font/otf", "font/collection",
+                "application/x-font-ttf", "application/x-font-opentype", "application/octet-stream",
+            ]);
+        if (string.IsNullOrEmpty(picked))
+        {
+            return;
+        }
+
+        await RunBusyAsync(() => ApplyFontReplacementAsync(patch, picked));
+    }
+
+    /// <summary>字体：把新字体的字节写回 UFontFace 的尾部数据，重建 .uasset/.uexp。</summary>
+    private async Task ApplyFontReplacementAsync(PatchItem patch, string picked)
+    {
+        try
+        {
+            string outputDir = Path.Combine(patch.WorkDirectory, "output");
+            Directory.CreateDirectory(outputDir);
+            string baseName = Path.GetFileNameWithoutExtension(patch.InputUassetPath);
+
+            FontFaceReplacement replacement = await Task.Run(() =>
+            {
+                byte[] fontBytes = File.ReadAllBytes(picked);
+                return FontFacePatcher.Replace(patch.InputUassetPath, fontBytes, NullIfWhiteSpace(UsmapPath));
+            });
+
+            string outputUassetPath = Path.Combine(outputDir, baseName + ".patched.uasset");
+            string outputUexpPath = Path.ChangeExtension(outputUassetPath, ".uexp");
+            await File.WriteAllBytesAsync(outputUassetPath, replacement.Uasset);
+            await File.WriteAllBytesAsync(outputUexpPath, replacement.Uexp);
+
+            patch.PatchedFiles.Clear();
+            foreach (string pakPath in patch.OriginalFiles.Keys)
+            {
+                string? candidate = Path.GetExtension(pakPath).ToLowerInvariant() switch
+                {
+                    ".uasset" => outputUassetPath,
+                    ".uexp" => outputUexpPath,
+                    _ => null,
+                };
+                if (candidate is not null && File.Exists(candidate))
+                {
+                    patch.PatchedFiles[pakPath] = candidate;
+                }
+            }
+
+            FontFileInfo font = replacement.NewFont;
+            patch.ReplacementName = Path.GetFileName(picked);
+            patch.ReplacementSourcePath = picked;
+            patch.ReplacementDetail =
+                $"{font.DisplayName} · {font.StyleText} · {font.FormatText} · {FormatSize(font.ByteLength)}";
+            patch.Status = "已替换";
+            StatusText = $"已替换 {patch.Name}（{font.DisplayName}）。";
+            MarkProjectDirty();
+        }
+        catch (Exception ex)
+        {
+            patch.Status = "失败";
+            patch.Error = ex.Message;
+            StatusText = $"字体替换失败：{ex.Message}";
         }
     }
 

@@ -215,6 +215,26 @@ public static class PrismDocs
             ]),
 
         new DocChapter(
+            Key: "font",
+            Label: "字体替换",
+            Title: "换字体文件，不改 UI 布局",
+            Summary: "选 UFontFace 资产并给一个新的 .ttf / .otf / .ttc，字体数据会写回资产，再和其他替换一起打进补丁 Pak。",
+            Blocks:
+            [
+                new DocHeading("怎么换"),
+                new DocBullets(
+                [
+                    "在浏览页选中 UFontFace 资产（预览会显示字族、字重与字形数），加入替换。",
+                    "点击「选择替换字体」，给一个新的 .ttf / .otf / .ttc 文件。",
+                    "包里的 .ttf / .otf 裸文件直接按原始文件替换：选中后加入替换，再选新文件即可。",
+                    "字符覆盖范围由新字体决定；缺字会显示成方框，换之前先确认新字体包含界面用到的文字。",
+                ]),
+                new DocCallout(
+                    "UFont 位图字体",
+                    "UFont 不是字体文件，而是字体集合或字符图集，本工具不会重建它的贴图。请改选它引用的 FontFace 资产，或直接替换包里的字体文件。"),
+            ]),
+
+        new DocChapter(
             Key: "locres",
             Label: "本地化",
             Title: "改词条，而不是改二进制",

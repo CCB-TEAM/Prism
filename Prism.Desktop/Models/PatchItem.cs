@@ -155,14 +155,18 @@ public sealed partial class PatchItem : ObservableObject
     /// <summary>包内的原始文件（视频、音频、任意二进制）：直接替换字节。</summary>
     public bool IsMedia => Kind == "media";
 
+    /// <summary>UFontFace 资产：替换内嵌的 TTF/OTF 字体文件。</summary>
+    public bool IsFont => Kind == "font";
+
     /// <summary>不是图片也不是本地化 —— 详情面板走"媒体"那一套。</summary>
-    public bool IsMediaLike => IsAudio || IsMedia;
+    public bool IsMediaLike => IsAudio || IsMedia || IsFont;
 
     /// <summary>详情面板里那个主按钮的文案，按类型换。</summary>
     public string PickActionText => Kind switch
     {
         "audio" => "选择音频并编码",
         "media" => "选择替换文件",
+        "font" => "选择替换字体",
         "locres" => "导出 JSON",
         _ => "选择替换图片",
     };

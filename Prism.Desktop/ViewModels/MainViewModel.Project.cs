@@ -685,6 +685,10 @@ public partial class MainViewModel
                     {
                         await ApplyAudioReplacementAsync(patch, source);
                     }
+                    else if (patch.IsFont)
+                    {
+                        await ApplyFontReplacementAsync(patch, source);
+                    }
                     else if (patch.IsMedia)
                     {
                         await ApplyMediaReplacementAsync(patch, source);

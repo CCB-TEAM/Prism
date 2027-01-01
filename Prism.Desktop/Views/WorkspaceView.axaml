@@ -432,10 +432,9 @@
                                                               SelectedItem="{Binding SelectedPatchItem.AudioQuality}"
                                                               HorizontalAlignment="Left"
                                                               MinWidth="180" />
-                                                    <TextBlock Text="0 最好也最占空间，9 最省。编码后超过 256 KB 会自动切成多个流式块（和游戏自己切块的方式一致）。"
+                                                    <TextBlock Text="0 最好，9 最省。"
                                                                FontSize="{DynamicResource Fs10}"
-                                                               Foreground="{DynamicResource TextMutedBrush}"
-                                                               TextWrapping="Wrap" />
+                                                               Foreground="{DynamicResource TextMutedBrush}" />
                                                 </StackPanel>
                                                 <StackPanel Spacing="4">
                                                     <Border Height="1" Background="{DynamicResource DividerBrush}" />
@@ -657,10 +656,9 @@
                                                               SelectedItem="{Binding SelectedPatchItem.AudioQuality}"
                                                               HorizontalAlignment="Left"
                                                               MinWidth="160" />
-                                                    <TextBlock Text="0 最好也最占空间，9 最省。编码后超过 256 KB 会自动切成多个流式块（和游戏自己切块的方式一致）。"
+                                                    <TextBlock Text="0 最好，9 最省。"
                                                                FontSize="{DynamicResource Fs10}"
-                                                               Foreground="{DynamicResource TextMutedBrush}"
-                                                               TextWrapping="Wrap" />
+                                                               Foreground="{DynamicResource TextMutedBrush}" />
                                                 </StackPanel>
                                                 <StackPanel Spacing="4">
                                                     <Border Height="1" Background="{DynamicResource DividerBrush}" />
