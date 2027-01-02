@@ -96,11 +96,27 @@ public sealed record AssetPreviewDto(
     bool CanPlay = false,
     bool CanExportRaw = true,
     WidgetPreviewDto? Widget = null,
-    Blueprints.BlueprintGraphDto? Blueprint = null);
+    Blueprints.BlueprintGraphDto? Blueprint = null,
+    FontPreviewDto? Font = null);
 
 public sealed record AssetPreviewDetailDto(
     string Label,
     string Value);
+
+/// <summary>
+/// 字体的真实渲染预览：带字体文件本身（TTF/OTF/TTC 字节）与固定示例文字，
+/// 由各端自行栅格化；<see cref="Warning"/> 用于缺字提示（例如不含中文字形）。
+/// </summary>
+public sealed record FontPreviewDto(
+    byte[] FontData,
+    string SampleText,
+    bool SupportsChinese,
+    IReadOnlyList<char> MissingCharacters,
+    string? Warning = null)
+{
+    /// <summary>字体预览固定示例：中文一行、拉丁一行。</summary>
+    public const string DefaultSampleText = "氧化铜\nCuO";
+}
 
 public sealed record ModelPreviewDto(
     string Name,

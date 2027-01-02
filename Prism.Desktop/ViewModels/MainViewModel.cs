@@ -655,6 +655,32 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnPreviewTextChanged(string value) => OnPropertyChanged(nameof(HasTextPreview));
 
+    /// <summary>字体预览渲染后的图片（固定示例文字）。</summary>
+    [ObservableProperty]
+    public partial Bitmap? FontPreviewImage { get; set; }
+
+    public bool HasFontPreviewImage => FontPreviewImage is not null;
+
+    partial void OnFontPreviewImageChanged(Bitmap? value) => OnPropertyChanged(nameof(HasFontPreviewImage));
+
+    /// <summary>字体缺字提示；例如不含中文字形。</summary>
+    [ObservableProperty]
+    public partial string FontPreviewWarning { get; set; } = string.Empty;
+
+    public bool HasFontPreviewWarning => !string.IsNullOrWhiteSpace(FontPreviewWarning);
+
+    partial void OnFontPreviewWarningChanged(string value) => OnPropertyChanged(nameof(HasFontPreviewWarning));
+
+    [ObservableProperty]
+    public partial string FontPreviewError { get; set; } = string.Empty;
+
+    public bool HasFontPreviewError => !string.IsNullOrWhiteSpace(FontPreviewError);
+
+    partial void OnFontPreviewErrorChanged(string value) => OnPropertyChanged(nameof(HasFontPreviewError));
+
+    [ObservableProperty]
+    public partial bool HasFontPreview { get; set; }
+
     [ObservableProperty]
     public partial ObservableCollection<DetailItem> PreviewDetails { get; set; } = [];
 
@@ -2877,6 +2903,10 @@ public partial class MainViewModel : ViewModelBase
             PreviewTitle = preview.Title;
             PreviewText = preview.Text ?? string.Empty;
             PreviewImage = null;
+            FontPreviewImage = null;
+            FontPreviewWarning = string.Empty;
+            FontPreviewError = string.Empty;
+            HasFontPreview = false;
             ModelPreview = null;
             WidgetPreview = preview.Widget;
 
@@ -2893,6 +2923,42 @@ public partial class MainViewModel : ViewModelBase
 
             List<DetailItem> details = preview.Details.Select(d => new DetailItem(d.Label, d.Value)).ToList();
             PreviewEmptyText = "此文件无预览";
+
+            // 字体：用示例文字真实渲染一张图，缺中文字形时在卡片里提示。
+            if (preview.Font is { FontData.Length: > 0 } fontPreview)
+            {
+                HasFontPreview = true;
+                FontPreviewWarning = fontPreview.Warning ?? string.Empty;
+                byte[]? previewPng = null;
+                string? renderError = null;
+                await Task.Run(() =>
+                {
+                    if (FontPreviewRenderer.TryRenderPng(fontPreview.FontData, fontPreview.SampleText, out byte[] png, out string? error))
+                    {
+                        previewPng = png;
+                    }
+                    else
+                    {
+                        renderError = error;
+                    }
+                });
+
+                if (previewPng is { Length: > 0 })
+                {
+                    try
+                    {
+                        FontPreviewImage = DecodeImage(previewPng, 1400);
+                    }
+                    catch (Exception ex)
+                    {
+                        FontPreviewError = $"无法显示字体预览：{ex.Message}";
+                    }
+                }
+                else
+                {
+                    FontPreviewError = $"无法渲染字体预览：{renderError ?? "未知错误"}";
+                }
+            }
 
             // 模型：保存几何数据供 3D 线框预览，并追加几何信息
             if (preview.Model is { } model)
@@ -6189,6 +6255,10 @@ public partial class MainViewModel : ViewModelBase
         StopAudioPreview();
         StopVideoPreview();
         PreviewImage = null;
+        FontPreviewImage = null;
+        FontPreviewWarning = string.Empty;
+        FontPreviewError = string.Empty;
+        HasFontPreview = false;
         PreviewTitle = string.Empty;
         PreviewText = string.Empty;
         PreviewDetails = [];

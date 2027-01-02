@@ -79,6 +79,44 @@
                            HorizontalAlignment="Center" />
                 </Border>
 
+                <!-- 字体预览：用所选字体真实渲染固定示例文字；缺中文字形时给出提示 -->
+                <Border Classes="card" Padding="14" IsVisible="{Binding HasFontPreview}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="字体预览"
+                                   FontSize="{DynamicResource Fs12}"
+                                   FontWeight="SemiBold" />
+                        <Border Background="#FFFFFF"
+                                CornerRadius="6"
+                                ClipToBounds="True"
+                                IsVisible="{Binding HasFontPreviewImage}">
+                            <Image Source="{Binding FontPreviewImage}"
+                                   Stretch="Uniform"
+                                   Height="160"
+                                   HorizontalAlignment="Stretch" />
+                        </Border>
+                        <Grid ColumnDefinitions="Auto,*"
+                              ColumnSpacing="6"
+                              IsVisible="{Binding HasFontPreviewWarning}">
+                            <TextBlock Grid.Column="0"
+                                       Text="⚠"
+                                       FontSize="{DynamicResource Fs11}"
+                                       Foreground="{DynamicResource DangerBrush}"
+                                       VerticalAlignment="Top" />
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding FontPreviewWarning}"
+                                       FontSize="{DynamicResource Fs11}"
+                                       Foreground="{DynamicResource DangerBrush}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock Text="{Binding FontPreviewError}"
+                                   FontSize="{DynamicResource Fs11}"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextWrapping="Wrap"
+                                   IsVisible="{Binding HasFontPreviewError}" />
+                    </StackPanel>
+                </Border>
+
                 <!--
                     蓝图节点图入口：cook 后的包没有编辑器节点，图是从每个函数的 Kismet
                     字节码重建的。只读，点开是铺满整个工作区的画布。
@@ -261,7 +299,7 @@
                     <TextBlock Text="未选择文件"
                                FontSize="{DynamicResource Fs14}"
                                HorizontalAlignment="Center" />
-                    <TextBlock Text="在左侧列表里点一个文件查看预览；贴图、模型、音频、视频、蓝图与界面都能读"
+                    <TextBlock Text="在左侧列表里点一个文件查看预览；贴图、模型、字体、音频、视频、蓝图与界面都能读"
                                FontSize="{DynamicResource Fs11}"
                                Foreground="{DynamicResource TextMutedBrush}"
                                TextAlignment="Center"

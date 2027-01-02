@@ -48,8 +48,9 @@ Browse pak contents, preview textures / audio / 3D meshes / localization, export
 - External font payloads are supported too: when `FFontFaceData` is cooked out into a sibling
   `.ufont` (as in KARDS), selecting the FontFace or UFont resolves to that `.ufont` automatically,
   or you can pick the `.ufont` directly; replacement re-wraps it as `[length][new font][0]`.
-- Previews show family, weight and glyph count; loose `.ttf` / `.otf` files in the pak are replaced
-  byte for byte like any raw file.
+- Previews show family, weight and glyph count, render a sample using 氧化铜 / CuO, and warn which
+  Chinese characters are missing when the font has no CJK glyphs; loose `.ttf` / `.otf` files in the
+  pak are replaced byte for byte like any raw file.
 - Offline bitmap `UFont` assets are not re-rasterized — replace the FontFace they reference, or the
   loose font file in the pak.
 

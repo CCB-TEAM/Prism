@@ -1038,11 +1038,13 @@ public sealed class PakArchiveSession : IDisposable
 
         string? problem = null;
         FontFileInfo? info = null;
+        FontPreviewDto? fontPreview = null;
         if (data is { Length: > 0 })
         {
             if (FontFileInspector.TryInspect(data, out info, out string? error) && info is not null)
             {
                 AddFontDetails(details, info);
+                fontPreview = CreateFontPreview(data);
             }
             else
             {
@@ -1067,7 +1069,8 @@ public sealed class PakArchiveSession : IDisposable
             "font",
             info?.DisplayName ?? face.Name,
             details,
-            Text: problem);
+            Text: problem,
+            Font: fontPreview);
         return true;
     }
 
@@ -1091,7 +1094,7 @@ public sealed class PakArchiveSession : IDisposable
                 };
                 AddFontDetails(details, info);
                 details.Add(new("Size", FormatBytes(contents.FontData.Length)));
-                return new AssetPreviewDto("font", info.DisplayName, details);
+                return new AssetPreviewDto("font", info.DisplayName, details, Font: CreateFontPreview(contents.FontData));
             }
 
             if (FontFileInspector.TryInspect(sidecarBytes, out FontFileInfo? rawInfo, out _) && rawInfo is not null)
@@ -1103,7 +1106,7 @@ public sealed class PakArchiveSession : IDisposable
                 };
                 AddFontDetails(details, rawInfo);
                 details.Add(new("Size", FormatBytes(sidecarBytes.Length)));
-                return new AssetPreviewDto("font", rawInfo.DisplayName, details);
+                return new AssetPreviewDto("font", rawInfo.DisplayName, details, Font: CreateFontPreview(sidecarBytes));
             }
         }
 
@@ -1135,12 +1138,14 @@ public sealed class PakArchiveSession : IDisposable
         var details = new List<AssetPreviewDetailDto>();
         string? problem = null;
         FontFileInfo? info = null;
+        FontPreviewDto? fontPreview = null;
         if (FontFileInspector.TryInspect(inspectData, out info, out string? error) && info is not null)
         {
             AddFontDetails(details, info);
             if (container is not null)
                 details.Add(new("Container", container));
             details.Add(new("Size", FormatBytes(inspectData.Length)));
+            fontPreview = CreateFontPreview(inspectData);
         }
         else
         {
@@ -1153,8 +1158,30 @@ public sealed class PakArchiveSession : IDisposable
             "font",
             info?.DisplayName ?? title,
             details,
-            Text: problem);
+            Text: problem,
+            Font: fontPreview);
     }
+
+    private static FontPreviewDto CreateFontPreview(byte[] data)
+    {
+        string sample = FontPreviewDto.DefaultSampleText;
+        IReadOnlyList<char> missing = FontFileInspector.GetMissingCharacters(data, sample);
+        bool chineseMissing = missing.Any(IsPreviewChineseCharacter);
+        string? warning = null;
+        if (chineseMissing)
+        {
+            string names = string.Join("、", missing.Where(IsPreviewChineseCharacter));
+            warning = $"该字体不含中文字形（缺少：{names}），中文会显示成方框或空白。";
+        }
+        else if (missing.Count > 0)
+        {
+            warning = $"该字体缺少预览字符：{string.Join("、", missing)}。";
+        }
+
+        return new FontPreviewDto(data, sample, !chineseMissing, missing, warning);
+    }
+
+    private static bool IsPreviewChineseCharacter(char c) => c is >= '\u4E00' and <= '\u9FFF';
 
     private static void AddFontDetails(List<AssetPreviewDetailDto> details, FontFileInfo info)
     {

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using PakTool.Core;
+using Prism.Desktop.Services;
 using Prism.Desktop.Services.Widgets;
 using UAssetFont.Core;
 using UAssetTexture.Core;
@@ -2566,6 +2567,37 @@ try
         Check(!FontFileInspector.TryInspect([1, 2, 3, 4], out _, out string? fontError) &&
               !string.IsNullOrWhiteSpace(fontError),
             "随机字节不会被当成字体");
+
+        IReadOnlyList<char> missingChinese = FontFileInspector.GetMissingCharacters(
+            realFontBytes, FontPreviewDto.DefaultSampleText);
+        Check(missingChinese.Contains('氧') && missingChinese.Contains('化') && missingChinese.Contains('铜'),
+            $"不含中文的字体被标出缺字（{string.Join("、", missingChinese)}）");
+        Check(FontFileInspector.GetMissingCharacters([1, 2, 3, 4], "CuO").Count == 3,
+            "cmap 不可解析时按缺字处理");
+        Check(FontPreviewRenderer.TryRenderPng(
+                  realFontBytes, FontPreviewDto.DefaultSampleText, out byte[] fontPreviewPng, out string? fontPreviewError) &&
+              fontPreviewPng.Length > 8 &&
+              fontPreviewPng[0] == 0x89 && fontPreviewPng[1] == 0x50,
+            $"字体示例文字能渲染成 PNG（{fontPreviewError ?? "无错误"}）");
+
+        string? cjkFontPath = new[] { "msyh.ttc", "Deng.ttf", "simhei.ttf", "simsun.ttc" }
+            .Select(name => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), name))
+            .FirstOrDefault(File.Exists);
+        if (cjkFontPath is not null)
+        {
+            byte[] cjkBytes = File.ReadAllBytes(cjkFontPath);
+            IReadOnlyList<char> missingCjk = FontFileInspector.GetMissingCharacters(
+                cjkBytes, FontPreviewDto.DefaultSampleText);
+            Check(missingCjk.Count == 0,
+                $"{Path.GetFileName(cjkFontPath)} 能覆盖预览里的中文与拉丁字符（缺 {missingCjk.Count} 个）");
+            Check(FontFileInspector.TryInspect(cjkBytes, out FontFileInfo? cjkInfo, out _) &&
+                  cjkInfo?.GlyphCount > 0,
+                $"TTC/CJK 字体也能解析（{cjkInfo?.Family} / {cjkInfo?.GlyphCount:N0} 字形）");
+        }
+        else
+        {
+            Console.WriteLine("        跳过中文覆盖断言（系统里没有可用的中文字体）");
+        }
     }
     else
     {
@@ -2645,9 +2677,18 @@ try
             Check(facePreview.Kind == "font", $"UFontFace 预览 Kind 是 font（{facePreview.Kind}）");
             Check(facePreview.Details.Any(detail => detail.Label == "Font" && !string.IsNullOrWhiteSpace(detail.Value)),
                 "预览列出字体家族");
+            Check(facePreview.Font is not null &&
+                  facePreview.Font.SampleText == FontPreviewDto.DefaultSampleText &&
+                  facePreview.Font.FontData.SequenceEqual(realFontBytes),
+                "字体预览带原始字体数据与固定示例文字");
+            Check(facePreview.Font?.SupportsChinese == false &&
+                  facePreview.Font.Warning?.Contains("中文字形", StringComparison.Ordinal) == true,
+                $"不含中文的字体在预览里给出缺字提示（{facePreview.Font?.Warning}）");
 
             AssetPreviewDto rawPreview = fontSession.ReadPreviewAsync(rawFontPakPath).GetAwaiter().GetResult();
             Check(rawPreview.Kind == "font", $"裸 .ttf 预览 Kind 是 font（{rawPreview.Kind}）");
+            Check(rawPreview.Font?.FontData.SequenceEqual(realFontBytes) == true,
+                "裸 .ttf 预览也带字体渲染数据");
 
             AssetPreviewDto sidecarPreview = fontSession.ReadPreviewAsync(sidecarAssetPath).GetAwaiter().GetResult();
             Check(sidecarPreview.Kind == "font" && sidecarPreview.Text is null,
@@ -2656,11 +2697,15 @@ try
                 "预览标明字体数据来自 UFONT");
             Check(sidecarPreview.Details.Any(detail => detail.Label == "Font" && detail.Value.Contains("Burbank", StringComparison.OrdinalIgnoreCase)),
                 "空壳 FontFace 预览显示 .ufont 里的字体家族");
+            Check(sidecarPreview.Font?.FontData.SequenceEqual(realFontBytes) == true,
+                "空壳 FontFace 经 .ufont 解包后同样带字体渲染数据");
 
             AssetPreviewDto ufontPreview = fontSession.ReadPreviewAsync(rawUfontPakPath).GetAwaiter().GetResult();
             Check(ufontPreview.Kind == "font", $"裸 .ufont 预览 Kind 是 font（{ufontPreview.Kind}）");
             Check(ufontPreview.Details.Any(detail => detail.Label == "Container" && detail.Value.Contains("UFONT", StringComparison.Ordinal)),
                 "裸 .ufont 预览标出容器类型");
+            Check(ufontPreview.Font?.FontData.SequenceEqual(realFontBytes) == true,
+                "裸 .ufont 预览带解包后的字体数据");
 
             Check(fontSession.ResolveFontFaceDataFileAsync(sidecarAssetPath).GetAwaiter().GetResult() == sidecarUfontPakPath,
                 "空壳 FontFace 能定位到同名 .ufont");
@@ -2699,6 +2744,12 @@ try
             Prism.Desktop.Models.EntryItem? faceEntry = fontVm.Entries
                 .FirstOrDefault(entry => !entry.IsDirectory && entry.Name.Equals("F_TestFontFace.uasset", StringComparison.OrdinalIgnoreCase));
             Check(faceEntry is not null, "字体资产出现在列表里");
+            fontVm.SelectedItem = faceEntry;
+            RunVmCommand(fontVm, fontVm.ActivateCommand);
+            Check(fontVm.HasFontPreview && fontVm.HasFontPreviewWarning &&
+                  fontVm.FontPreviewWarning.Contains("中文字形", StringComparison.Ordinal),
+                $"字体预览把缺中文字形提示带到界面（{fontVm.FontPreviewWarning}）");
+
             fontVm.SelectedItem = faceEntry;
             RunVmCommand(fontVm, fontVm.AddSelectedToPatchCommand);
 
